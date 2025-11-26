@@ -2,125 +2,88 @@ import streamlit as st
 import pandas as pd
 import joblib
 
-# Load the saved model
-@st.cache_resource  # Cache for performance
-def load_model():
-    return joblib.load('fraud_model.pkl')
+@st.cache_resource
+def load_artifacts():
+    model = joblib.load("xgb_pipeline.pkl")
+    metadata = joblib.load("pipeline_metadata.pkl")
+    return model, metadata
 
-model = load_model()
-optimal_threshold = 0.3  # From your notebook; adjust if needed
+model, metadata = load_artifacts()
 
-# App title and description
-st.title("🛡️ Real-time Fraud Detection")
-st.markdown("Adjust the sliders and dropdowns to test different transaction scenarios:")
+OPTIMAL_THRESHOLD = metadata['optimal_threshold']  
 
-# Input widgets (mirroring your ipywidgets)
+st.title("E-commerce Fraud Detection System")
+st.markdown(f"""
+**Model Performance**  
+ROC-AUC: **{metadata['roc_auc']:.4f}** • Recall: **{metadata['recall']:.4f}** • Precision: **{metadata['precision']:.4f}** • F1: **{metadata['f1']:.4f}**  
+**Decision Threshold:** {OPTIMAL_THRESHOLD} (optimized for high recall)
+""")
+
 col1, col2 = st.columns(2)
 
 with col1:
-    amount = st.slider("💰 Amount:", min_value=1.0, max_value=5000.0, value=150.0, step=10.0)
-    payment = st.selectbox("💳 Payment:", options=['credit card', 'debit card', 'PayPal', 'bank transfer', 'other'], index=0)
-    category = st.selectbox("📦 Category:", options=['electronics', 'clothing', 'home & garden', 'books', 'other'], index=0)
-    quantity = st.slider("📊 Quantity:", min_value=1, max_value=20, value=1, step=1)
+    amount = st.slider("Transaction Amount ($)", 1.0, 5000.0, 120.0, step=5.0)
+    payment_method = st.selectbox("Payment Method", 
+        ["credit card", "debit card", "PayPal", "bank transfer", "other"])
+    category = st.selectbox("Product Category", 
+        ["electronics", "clothing", "home & garden", "books", "other"])
+    quantity = st.slider("Quantity", 1, 20, 1)
 
 with col2:
-    age = st.slider("👤 Age:", min_value=18, max_value=100, value=35, step=1)
-    device = st.selectbox("📱 Device:", options=['desktop', 'mobile', 'tablet', 'other'], index=0)
-    account_age = st.slider("📅 Account Age (days):", min_value=0, max_value=3650, value=100, step=30)
-    hour = st.slider("⏰ Hour:", min_value=0, max_value=23, value=12, step=1)
+    age = st.slider("Customer Age", 18, 100, 35)
+    device = st.selectbox("Device Used", ["desktop", "mobile", "tablet", "other"])
+    account_age_days = st.slider("Account Age (days)", 0, 3650, 365, step=30)
+    hour = st.slider("Transaction Hour", 0, 23, 14)
 
-# Analyze button
-if st.button("🔍 Analyze Transaction", type="primary"):
-    # Create input DataFrame (column names must match your training data)
-    input_data = pd.DataFrame({
-        'Transaction Amount': [amount],
-        'Payment Method': [payment],
-        'Product Category': [category],
-        'Quantity': [quantity],
-        'Customer Age': [age],
-        'Device Used': [device],
-        'Account Age Days': [account_age],
-        'Transaction Hour': [hour]
-    })
+if st.button("Check for Fraud", type="primary"):
+    input_df = pd.DataFrame([{
+        "Transaction Amount": amount,
+        "Payment Method": payment_method,
+        "Product Category": category,
+        "Quantity": quantity,
+        "Customer Age": age,
+        "Device Used": device,
+        "Account Age Days": account_age_days,
+        "Transaction Hour": hour
+    }])
 
-    # Predict
-    fraud_prob = model.predict_proba(input_data)[0, 1]
+    fraud_prob = model.predict_proba(input_df)[0][1]
+    prediction = 1 if fraud_prob >= OPTIMAL_THRESHOLD else 0
 
-    # Determine risk level (adapted from your code)
-    if fraud_prob >= 0.7:
-        risk_level = "🚨 HIGH RISK"
-        action = "AUTO-DECLINE"
-        color = "red"
-        explanation = "Multiple strong fraud indicators detected"
-    elif fraud_prob >= optimal_threshold:
-        risk_level = "⚠️ MEDIUM RISK"
-        action = "MANUAL REVIEW"
-        color = "orange"
-        explanation = "Suspicious patterns detected - needs human review"
-    elif fraud_prob >= 0.1:
-        risk_level = "🔍 LOW RISK"
-        action = "MONITOR"
-        color = "blue"
-        explanation = "Minor risk factors present"
+    prob_pct = fraud_prob * 100
+
+    # Result
+    if prediction == 1:
+        st.error("FRAUDULENT TRANSACTION DETECTED")
+        st.progress(fraud_prob)
+        st.markdown(f"### Fraud Probability: **{prob_pct:.2f}%**")
+        st.warning(f"Threshold = {OPTIMAL_THRESHOLD} → **Flagged**")
     else:
-        risk_level = "✅ VERY LOW RISK"
-        action = "AUTO-APPROVE"
-        color = "green"
-        explanation = "Transaction appears legitimate"
+        st.success("Transaction appears legitimate")
+        st.progress(fraud_prob)
+        st.markdown(f"### Fraud Probability: **{prob_pct:.2f}%**")
+        st.info(f"Below {OPTIMAL_THRESHOLD} → **Approved**")
 
-    # Display results
-    st.markdown(f"""
-    <div style="border: 2px solid {color}; padding: 15px; border-radius: 10px; margin: 10px 0;">
-        <h3 style="color: {color}; text-align: center;">{risk_level}</h3>
-        <div style="text-align: center; font-size: 24px; font-weight: bold; color: {color};">
-            Fraud Probability: {fraud_prob:.1%}
-        </div>
-        <p style="text-align: center;"><strong>Action:</strong> {action}</p>
-        <p style="text-align: center;"><em>{explanation}</em></p>
-    </div>
-    """, unsafe_allow_html=True)
+    with st.expander("Details"):
+        st.write("Raw fraud probability:", round(fraud_prob, 5))
+        st.write("Threshold used:", OPTIMAL_THRESHOLD)
+        st.write("Final decision:", "Fraud" if prediction else "Legitimate")
+        st.dataframe(input_df.T.rename(columns={0: "Value"}))
 
-    # Risk factors analysis
-    st.subheader("📊 Risk Factors Analysis:")
-    risk_factors = []
-    if amount > 1000:
-        risk_factors.append("High transaction amount")
-    if payment in ['bank transfer', 'other']:
-        risk_factors.append("Higher-risk payment method")
-    if category == 'electronics':
-        risk_factors.append("High-value product category")
-    if account_age < 30:
-        risk_factors.append("New account")
-    if hour in [0, 1, 2, 3, 4, 5]:
-        risk_factors.append("Unusual transaction hour")
-
-    if risk_factors:
-        for factor in risk_factors:
-            st.write(f"• {factor}")
-    else:
-        st.write("• No significant risk factors detected")
-
-    # Progress bar
-    st.progress(fraud_prob)
-    st.caption(f"Fraud Probability: {fraud_prob:.1%}")
-
-    # Model confidence
-    confidence = "HIGH" if abs(fraud_prob - 0.5) > 0.3 else "MEDIUM" if abs(fraud_prob - 0.5) > 0.15 else "LOW"
-    st.write(f"**Model Confidence:** {confidence}")
-
-# Quick test scenarios (adapted as buttons)
-st.subheader("Quick Test Scenarios:")
-test_scenarios = [
-    {'name': '🚨 High Risk', 'amount': 2500, 'payment': 'bank transfer', 'category': 'electronics', 'quantity': 5, 'age': 22, 'device': 'mobile', 'account_age': 5, 'hour': 3},
-    {'name': '✅ Low Risk', 'amount': 75, 'payment': 'credit card', 'category': 'books', 'quantity': 1, 'age': 45, 'device': 'desktop', 'account_age': 500, 'hour': 14},
-    {'name': '⚠️ Medium Risk', 'amount': 800, 'payment': 'PayPal', 'category': 'electronics', 'quantity': 2, 'age': 28, 'device': 'tablet', 'account_age': 60, 'hour': 22}
-]
-
-for scenario in test_scenarios:
-    if st.button(scenario['name']):
-        st.session_state.amount = scenario['amount']  # Use session_state to persist, but for simplicity, re-run app
-        st.experimental_rerun()  # Re-run to update sliders (or use callbacks for better UX)
-
-# Add a reset button
-if st.button("🔄 Reset"):
-    st.experimental_rerun()
+st.markdown("### Try These Scenarios")
+c1, c2, c3 = st.columns(3)
+with c1:
+    if st.button("High Risk (should flag)"):
+        st.session_state.update(amount=4890, payment_method="bank transfer", category="electronics",
+                                quantity=12, age=19, device="mobile", account_age_days=4, hour=3)
+        st.experimental_rerun()
+with c2:
+    if st.button("Safe Transaction"):
+        st.session_state.update(amount=74, payment_method="credit card", category="books",
+                                quantity=1, age=51, device="desktop", account_age_days=2100, hour=15)
+        st.experimental_rerun()
+with c3:
+    if st.button("Borderline Case"):
+        st.session_state.update(amount=1100, payment_method="PayPal", category="electronics",
+                                quantity=4, age=24, device="tablet", account_age_days=42, hour=2)
+        st.experimental_rerun()
